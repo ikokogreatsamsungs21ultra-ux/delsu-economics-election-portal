@@ -1,21 +1,93 @@
-# DELSU Economics Department Election Portal
+# DELSU Economics Department E‑Voting System
 
-A single-page, responsive election portal prototype for the Delta State University Economics Department.
+A Node.js/Express and PostgreSQL election portal for the Department of Economics, Delta State University. The app serves its own responsive web client and JSON API from one origin. It is not a static GitHub Pages app: authentication, voter verification, election state, and ballots are handled by the server.
 
-The supplied Economics Department artwork is included in `assets/economics-department-logo.jpg` and cropped into the portal header.
+## Features
 
-## Run locally
+- Separate student and administrator sign-in.
+- Administrator registration of unique matriculation numbers, individually or in a one-number-per-row / first-column CSV paste.
+- Matriculation numbers are normalized, encrypted at rest with AES-256-GCM, and indexed by a keyed HMAC; the HMAC and encryption keys are separate.
+- Candidate registration with JPEG/PNG/WebP photo, manifesto, qualification status, editing, and deletion before voting.
+- Twelve requested starter positions; administrators can add, rename, delete, and reorder positions before the election.
+- Election duration, manual start/end, server-enforced timeout, monitoring totals, and activity audit log.
+- A unique participation record prevents repeat voting. Ballot rows contain no student identifier or participation receipt; administrators cannot query an individual student's choices through the app.
+- Results are withheld by the API until the election is ended, then published with totals, percentages, ties/winners, CSV export, and print-to-PDF.
+- Strong reset confirmation starts a new election from the current positions and candidates while preserving administrators, registered students, old ballots, participation, and audit history as archived records.
+- PostgreSQL-backed sessions, bcrypt administrator passwords, CSRF tokens, same-site HTTP-only cookies, login rate limiting, input checks, and security headers.
 
-Open `index.html` in a browser, or serve this directory with `python3 -m http.server 8000`.
+## Requirements
 
-The first admin sign-in creates a browser-local password. From the admin dashboard, the election includes the 19 required positions; editing a position preserves its ID and candidates, so all other positions remain unchanged. Register candidates with photos, then mark each candidate qualified or disqualified; approved lists are published on the home page, and only qualified candidates appear on ballots. Add up to 1,000 approved student matriculation numbers (one per line, or extracted from a roster photo when selected, then reviewed before approval), and choose a shared background photo for the candidate list and student ballot before starting the election. Students must enter a matriculation number on the local roster and submit one ballot for each position. Candidate vote totals are shown on the student ballot and update across tabs in the same browser.
+- Node.js 20 or later
+- PostgreSQL 14 or later
+- A PostgreSQL database URL
 
-Roster-photo OCR runs locally in the browser using the bundled Tesseract.js 7.0.0 engine, Tesseract.js Core 7.0.0, and English model 1.0.0; the selected photo is not uploaded. Their license notices are in `assets/ocr/`.
+## Local setup
 
-The live chat button provides a support conversation for students who cannot log in or vote. Messages update across tabs in the same browser, and an authenticated administrator can reply from the Student live chat panel. The static portal does not connect separate devices or browsers.
+```sh
+npm install
+cp .env.example .env
+```
 
-After administrator sign-in, a three-dot menu in the admin dashboard links to final election results, student replies, and the portal's Our Story page. Results are available only after voting is stopped and ballots have been submitted; final results include the matriculation numbers of students who voted and are visible only to the administrator.
+Set `DATABASE_URL`, `SESSION_SECRET`, `MATRIC_HMAC_SECRET`, and `MATRIC_ENCRYPTION_KEY` in `.env`. Generate three independent values (do not reuse them):
 
-## Important
+```sh
+openssl rand -base64 48
+openssl rand -hex 32
+openssl rand -hex 32
+```
 
-This is a front-end demonstration, not an official or secure voting system. Candidate details, the approved matriculation roster, password hash, ballots, and results are stored in browser `localStorage`; student identities are not verified, data is not shared across devices, and the roster and vote totals can be tampered with. Do not use for an official election without a secure server-side identity provider, shared ballot storage, access controls, and an election process approved by the department.
+Use the first output as `SESSION_SECRET`, the second as `MATRIC_HMAC_SECRET`, and the third as `MATRIC_ENCRYPTION_KEY`. The encryption key must be exactly 64 hexadecimal characters. Never commit `.env` or put secrets in frontend files.
+
+Create a PostgreSQL database, then initialize the tables and the default election:
+
+```sh
+createdb delsu_election
+npm start
+```
+
+The server applies `db/schema.sql` and seeds the twelve default positions on first startup. Stop it with Ctrl+C, create the first administrator in an interactive terminal, then start the app:
+
+```sh
+npm run create-admin -- election-admin
+npm start
+```
+
+The administrator password is entered without terminal echo and must be at least 14 characters. Open <http://localhost:3000>. Set `COOKIE_SECURE=true` when serving locally over HTTPS; production always uses secure cookies.
+
+## Deploy with a managed PostgreSQL database
+
+Deploy this repository as a **Node web service** on a provider such as Render (not GitHub Pages):
+
+1. Create a managed PostgreSQL database and keep its connection URL private.
+2. Create a Node web service connected to this repository. Use build command `npm ci`, start command `npm start`, and health-check path `/healthz`.
+3. Configure `DATABASE_URL`, `NODE_ENV=production`, `SESSION_SECRET`, `MATRIC_HMAC_SECRET`, and `MATRIC_ENCRYPTION_KEY` as private service environment variables. Generate independent secrets using the commands above. Use the provider's TLS PostgreSQL URL.
+4. Deploy once to initialize the schema. Open a one-off shell or secure console on the service and run `npm run create-admin -- election-admin` interactively. Do not pass an administrator password as a command-line argument or commit it to source.
+5. Confirm HTTPS, cookie behavior, database backups, and service health; then enter the administrator dashboard and import only the approved election roster.
+
+The server listens on `PORT` provided by the host. Candidate photos are stored in PostgreSQL, so no ephemeral local file storage is required. Keep database and application backups access-controlled. Back up `MATRIC_ENCRYPTION_KEY` securely: losing it makes registered matriculation numbers unreadable. Rotating that key requires a planned data migration.
+
+## Operations and election workflow
+
+1. An administrator registers the approved student roster and creates/qualifies candidates for every position.
+2. Set a duration and manually start voting. Starting locks positions, students, and candidate details.
+3. Students sign in with a registered DELSU matriculation number, select one candidate per position, review, and submit. The database transaction locks participation and enforces a single submission even for concurrent attempts.
+4. End voting manually or let the server enforce the configured deadline. Results become available only after the election status is ended.
+5. Export the results CSV or print/save the results page as PDF.
+6. To reuse the election setup, create a new election with the exact phrase `RESET ELECTION`. Positions and candidates are copied forward; past ballots, participation, and audit records stay attached to the archived election. The administrator password and voter register remain in place.
+
+## Data model
+
+`administrators`, `elections`, `positions`, `students`, `candidates`, `voter_participation`, `ballots`, and `audit_logs` are defined in `db/schema.sql`. The `ballots` table deliberately has no student or participation foreign key. Participation is stored in a separate table with a unique `(election_id, student_id)` constraint. Keep direct database access restricted to trusted operators; database owners can see stored ballot rows and should not receive routine election-admin credentials.
+
+## Checks
+
+```sh
+npm test
+npm audit
+```
+
+`npm test` covers matriculation normalization and ballot-shape validation. A real election deployment must additionally be tested against a staging PostgreSQL instance, including concurrent duplicate submissions, timer expiry, backups/restoration, and access-control review.
+
+## Important deployment limitation
+
+This repository contains the functional backend and deployment setup, but this coding session cannot provision a managed PostgreSQL database or hosting account, create production secrets, enroll real students, or authorize an official election. Do not use it for an official ballot until the Department approves the process and an independent security review and staging election are completed. The old browser-local demo is not used by this server-backed version.
