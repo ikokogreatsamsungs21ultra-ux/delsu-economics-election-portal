@@ -8,6 +8,8 @@ The public website is a static, backend-free GitHub Pages site. It publishes can
 
 GitHub Actions deploys the contents of `site/` to GitHub Pages whenever changes to that directory or the deployment workflow are pushed to `main`.
 
+The **Admin dashboard** link opens a mobile-friendly dashboard preview modeled on the requested design. Its student/vote counts and election status can be changed for preview and are stored only in that browser. **Reset data** restores those preview values to zero and “Not started”; it does not alter published candidate information or server data.
+
 ## Updating candidate announcements
 
 Edit `site/election.json` and push the change to `main`. Candidate records use this shape:
@@ -36,4 +38,4 @@ Open <http://localhost:8000>. This small static file server is only for preview;
 
 ## Important limitation
 
-Because this site has no backend, it cannot securely authenticate administrators or students, verify eligibility, stop repeat voting across devices, keep ballots private, or calculate trusted election results. Do not use it to conduct an official election or collect votes. The repository also contains older optional Express/PostgreSQL backend source, but GitHub Pages deploys only `site/` and does not run that backend.
+Because this site has no backend, the dashboard preview is not authenticated and its data is not shared between browsers. It cannot securely authenticate administrators or students, verify eligibility, stop repeat voting across devices, keep ballots private, or calculate trusted election results. Do not use it to conduct an official election or collect votes. The repository also contains older optional Express/PostgreSQL backend source, but GitHub Pages deploys only `site/` and does not run that backend.
