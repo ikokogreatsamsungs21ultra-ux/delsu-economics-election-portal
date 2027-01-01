@@ -78,9 +78,7 @@ function showView(name) {
 
 function renderBallot() {
   if (!state.user || state.user.role !== "student") return;
-  $("#studentView").classList.remove("hidden");
-  $("#publicView").classList.add("hidden");
-  $("#adminView").classList.add("hidden");
+  showView("studentView");
   const open = state.election?.status === "ongoing";
   const hasVoted = state.user.hasVoted;
   $("#studentStatus").textContent = hasVoted ? "Your ballot has been recorded. Thank you for participating." : open ? "Select one candidate for each position. Your selections remain private." : "Voting is not open. You can review qualified candidates below.";
