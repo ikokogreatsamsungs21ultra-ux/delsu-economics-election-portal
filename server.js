@@ -12,7 +12,7 @@ import helmet from "helmet";
 import multer from "multer";
 import pg from "pg";
 import { defaultPositions } from "./lib/defaults.js";
-import { hashMatric, HttpError, normalizeMatric, validateBallot, validateNewPassword } from "./lib/validation.js";
+import { hashMatric, HttpError, normalizeMatric, validateBallot, validateNewPassword, validateSupportMessage } from "./lib/validation.js";
 
 const { Pool } = pg;
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -302,7 +302,14 @@ app.get("/api/bootstrap", async (req, res) => {
   res.json({
     csrfToken: req.session.csrfToken,
     user,
-    election: { name: election.name, status: election.status, startsAt: election.starts_at, endsAt: election.ends_at },
+    election: {
+      name: election.name,
+      status: election.status,
+      durationMinutes: election.duration_minutes,
+      scheduledStartAt: election.scheduled_start_at,
+      startsAt: election.starts_at,
+      endsAt: election.ends_at
+    },
     positions: positions.rows,
     candidates: candidates.rows.map(toPublicCandidate),
     results: election.status === "ended" ? await calculateResults(election.id) : null
@@ -389,6 +396,95 @@ app.post("/api/admin/password", requireAdmin, loginLimiter, async (req, res) => 
   }
 });
 
+app.get("/api/student/support/messages", requireStudent, async (req, res) => {
+  const election = await refreshTimedElection();
+  const result = await pool.query(
+    `SELECT sender_role, message, created_at
+     FROM support_messages
+     WHERE election_id = $1 AND student_id = $2
+     ORDER BY id DESC LIMIT 200`,
+    [election.id, req.session.studentId]
+  );
+  res.json(result.rows.reverse());
+});
+
+app.post("/api/student/support/messages", requireStudent, async (req, res) => {
+  const message = validateSupportMessage(req.body?.message);
+  const election = await refreshTimedElection();
+  const result = await pool.query(
+    `INSERT INTO support_messages (election_id, student_id, sender_role, message)
+     VALUES ($1, $2, 'student', $3)
+     RETURNING sender_role, message, created_at`,
+    [election.id, req.session.studentId, message]
+  );
+  res.status(201).json(result.rows[0]);
+});
+
+app.get("/api/admin/support/conversations", requireAdmin, async (_req, res) => {
+  const election = await refreshTimedElection();
+  const result = await pool.query(
+    `SELECT * FROM (
+       SELECT DISTINCT ON (m.student_id) m.student_id, s.matric_ciphertext, s.matric_nonce, s.matric_tag,
+         m.sender_role, m.message, m.created_at
+       FROM support_messages m
+       JOIN students s ON s.id = m.student_id
+       WHERE m.election_id = $1
+       ORDER BY m.student_id, m.id DESC
+     ) conversations
+     ORDER BY created_at DESC`,
+    [election.id]
+  );
+  res.json(result.rows.map(row => ({
+    studentId: row.student_id,
+    matric: decryptMatric(row),
+    lastSender: row.sender_role,
+    lastMessage: row.message,
+    updatedAt: row.created_at
+  })));
+});
+
+app.get("/api/admin/support/conversations/:studentId/messages", requireAdmin, async (req, res) => {
+  const election = await refreshTimedElection();
+  const student = await pool.query("SELECT id FROM students WHERE id = $1", [req.params.studentId]);
+  if (!student.rowCount) throw new HttpError(404, "Student registration not found.");
+  const result = await pool.query(
+    `SELECT sender_role, message, created_at
+     FROM support_messages
+     WHERE election_id = $1 AND student_id = $2
+     ORDER BY id DESC LIMIT 200`,
+    [election.id, req.params.studentId]
+  );
+  res.json(result.rows.reverse());
+});
+
+app.post("/api/admin/support/conversations/:studentId/messages", requireAdmin, async (req, res) => {
+  const message = validateSupportMessage(req.body?.message);
+  const client = await pool.connect();
+  let transactionOpen = false;
+  try {
+    await client.query("BEGIN");
+    transactionOpen = true;
+    const election = await refreshTimedElection(client);
+    const student = await client.query("SELECT id FROM students WHERE id = $1", [req.params.studentId]);
+    if (!student.rowCount) throw new HttpError(404, "Student registration not found.");
+    const result = await client.query(
+      `INSERT INTO support_messages (election_id, student_id, sender_role, administrator_id, message)
+       VALUES ($1, $2, 'admin', $3, $4)
+       RETURNING sender_role, message, created_at`,
+      [election.id, req.params.studentId, req.session.adminId, message]
+    );
+    await audit(req.session.adminId, "support.message_replied", { studentId: req.params.studentId }, client);
+    await client.query("COMMIT");
+    transactionOpen = false;
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    if (transactionOpen) await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+});
+
 app.post("/api/auth/logout", async (req, res) => {
   await new Promise((resolve, reject) => req.session.destroy(error => error ? reject(error) : resolve()));
   res.clearCookie("delsu.election.sid", { httpOnly: true, sameSite: "strict", secure: process.env.COOKIE_SECURE === "true" || production });
@@ -409,6 +505,7 @@ app.get("/api/admin/overview", requireAdmin, async (req, res) => {
     status: election.status,
     startsAt: election.starts_at,
     endsAt: election.ends_at,
+    scheduledStartAt: election.scheduled_start_at,
     durationMinutes: election.duration_minutes,
     eligible: students.rows[0].count,
     voted: voted.rows[0].count,
@@ -590,6 +687,23 @@ app.patch("/api/admin/election/duration", requireAdmin, draftOperation("election
   return { body: { durationMinutes: minutes }, auditDetails: { minutes } };
 }));
 
+app.patch("/api/admin/election/schedule", requireAdmin, draftOperation("election.schedule_set", async (req, client, election) => {
+  const startsAt = req.body?.startsAt;
+  if (startsAt !== null && typeof startsAt !== "string") {
+    throw new HttpError(400, "Choose a start date and time or clear the schedule.");
+  }
+  let scheduledStart = null;
+  if (startsAt !== null) {
+    const timestamp = Date.parse(startsAt);
+    if (!Number.isFinite(timestamp) || timestamp <= Date.now()) {
+      throw new HttpError(400, "The scheduled start time must be in the future.");
+    }
+    scheduledStart = new Date(timestamp).toISOString();
+  }
+  await client.query("UPDATE elections SET scheduled_start_at = $2 WHERE id = $1", [election.id, scheduledStart]);
+  return { body: { scheduledStartAt: scheduledStart }, auditDetails: { scheduledStartAt: scheduledStart } };
+}));
+
 app.post("/api/admin/election/start", requireAdmin, async (req, res) => {
   const client = await pool.connect();
   try {
@@ -615,7 +729,7 @@ app.post("/api/admin/election/start", requireAdmin, async (req, res) => {
     }
     if (!students.rows[0].count) throw new HttpError(409, "Register eligible students before starting the election.");
     const started = await client.query(
-      `UPDATE elections SET status = 'ongoing', starts_at = now(),
+      `UPDATE elections SET status = 'ongoing', starts_at = now(), scheduled_start_at = NULL,
          ends_at = now() + duration_minutes * interval '1 minute'
        WHERE id = $1 AND status = 'not_started' RETURNING *`,
       [election.id]

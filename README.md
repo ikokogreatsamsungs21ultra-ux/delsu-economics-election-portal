@@ -6,7 +6,9 @@ This repository includes the Node.js/Express and PostgreSQL application for the 
 
 - Administrators sign in with a password, register eligible matriculation numbers, manage electoral positions, and add candidates with names, photographs, and manifestos.
 - Administrators can qualify or disqualify candidates, change positions before voting starts, manage election timing, monitor turnout, export results, and change their password.
+- Students can message the administrator from their signed-in portal; administrators can reply to registered students from **Support chat**.
 - The 19 requested positions are added when the database is initialized; existing elections are also updated with any missing defaults.
+- Administrators can publish a planned start time and set election duration. The public page shows the planned/actual start, end time, and live remaining time while voting is open.
 - Students enter only their matriculation number. The server checks it against the administrator-managed roster and limits each registered number to one ballot per election.
 - Each ballot requires one selection per position. After submission, the portal confirms that the vote was counted; aggregate results are withheld until the election ends.
 - Ballot choices are stored separately from voter participation. Administrators cannot see an individual's selections through the app.

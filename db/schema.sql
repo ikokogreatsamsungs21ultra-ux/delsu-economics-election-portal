@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS elections (
   status text NOT NULL DEFAULT 'not_started'
     CHECK (status IN ('not_started', 'ongoing', 'ended')),
   duration_minutes integer NOT NULL DEFAULT 60 CHECK (duration_minutes BETWEEN 1 AND 10080),
+  scheduled_start_at timestamptz,
   starts_at timestamptz,
   ends_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -19,6 +20,8 @@ CREATE TABLE IF NOT EXISTS elections (
       OR status <> 'ongoing'),
   CHECK (ends_at IS NULL OR starts_at IS NULL OR ends_at >= starts_at)
 );
+
+ALTER TABLE elections ADD COLUMN IF NOT EXISTS scheduled_start_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS positions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -82,7 +85,7 @@ CREATE INDEX IF NOT EXISTS participation_election_idx ON voter_participation (el
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id bigserial PRIMARY KEY,
-  administrator_id uuid REFERENCES administrators(id) ON DELETE SET NULL,
+  administrator_id uuid REFERENCES administrators(id) ON DELETE RESTRICT,
   action text NOT NULL,
   details jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -94,3 +97,18 @@ CREATE TABLE IF NOT EXISTS app_migrations (
   name text PRIMARY KEY,
   applied_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS support_messages (
+  id bigserial PRIMARY KEY,
+  election_id uuid NOT NULL REFERENCES elections(id) ON DELETE CASCADE,
+  student_id uuid NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+  sender_role text NOT NULL CHECK (sender_role IN ('student', 'admin')),
+  administrator_id uuid REFERENCES administrators(id) ON DELETE SET NULL,
+  message text NOT NULL CHECK (char_length(message) BETWEEN 1 AND 2000),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK ((sender_role = 'student' AND administrator_id IS NULL)
+      OR (sender_role = 'admin' AND administrator_id IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS support_messages_conversation_idx
+  ON support_messages (election_id, student_id, id DESC);

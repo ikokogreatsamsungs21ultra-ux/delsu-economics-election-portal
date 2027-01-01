@@ -1,6 +1,6 @@
 "use strict";
 
-const state = { csrfToken: "", user: null, election: null, positions: [], candidates: [], results: null, overview: null, students: [] };
+const state = { csrfToken: "", user: null, election: null, positions: [], candidates: [], results: null, overview: null, students: [], conversations: [], activeConversationId: null };
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -44,6 +44,31 @@ function renderPublic() {
   $("#headerStatus").textContent = displayStatus;
   $("#heroStatus").textContent = displayStatus;
   $("#heroStatus").className = `status ${state.election?.status || ""}`;
+  renderElectionTiming();
+}
+
+function formatDateTime(value) {
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short"
+  }).format(new Date(value));
+}
+
+function renderElectionTiming() {
+  const election = state.election;
+  if (!election) return;
+  let details;
+  if (election.status === "not_started") {
+    details = election.scheduledStartAt
+      ? `Planned start: ${formatDateTime(election.scheduledStartAt)}. An administrator will start voting manually. Duration: ${election.durationMinutes} minutes.`
+      : `Voting has not started. The administrator has not published a start time. Duration: ${election.durationMinutes} minutes.`;
+  } else {
+    details = `Started: ${formatDateTime(election.startsAt)} · ${election.status === "ended" ? "Ended" : "Expected end"}: ${formatDateTime(election.endsAt)}.`;
+    if (election.status === "ongoing") {
+      details += ` Time remaining: ${formatTime(Math.max(0, new Date(election.endsAt).getTime() - Date.now()))}.`;
+    }
+  }
+  $("#publicElectionTiming").textContent = details;
 }
 
 function showView(name) {
@@ -114,6 +139,17 @@ function renderAdminOverview() {
   $("#duration").value = state.overview.durationMinutes;
   $("#duration").disabled = state.overview.status !== "not_started";
   $("#durationForm button").disabled = state.overview.status !== "not_started";
+  const scheduledStart = state.overview.scheduledStartAt;
+  if (scheduledStart) {
+    const localValue = new Date(scheduledStart);
+    localValue.setMinutes(localValue.getMinutes() - localValue.getTimezoneOffset());
+    $("#scheduledStart").value = localValue.toISOString().slice(0, 16);
+  } else {
+    $("#scheduledStart").value = "";
+  }
+  $("#scheduledStart").disabled = state.overview.status !== "not_started";
+  $("#scheduleForm button").disabled = state.overview.status !== "not_started";
+  $("#clearSchedule").disabled = state.overview.status !== "not_started";
   $("#activityTable").innerHTML = state.overview.activity.length ? `<table><thead><tr><th>Activity</th><th>Details</th><th>Time (UTC)</th></tr></thead><tbody>${state.overview.activity.map(item => `<tr><td>${escapeHtml(item.action)}</td><td>${escapeHtml(JSON.stringify(item.details))}</td><td>${escapeHtml(new Date(item.created_at).toLocaleString())}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No administrator activity yet.</div>`;
 }
 
@@ -155,6 +191,50 @@ async function loadAdminCandidates() {
   $("#candidateTable").innerHTML = candidates.length ? candidates.map(candidate => `<article class="candidate">${imageTag(candidate)}<div class="grow"><strong>${escapeHtml(candidate.name)}</strong><span>${escapeHtml(candidate.positionName)}</span><span class="badge ${escapeHtml(candidate.status)}">${escapeHtml(candidate.status)}</span><span>${escapeHtml(candidate.manifesto || "No manifesto")}</span></div><div class="actions"><button class="btn outline small" data-candidate-status="qualified" data-candidate-id="${escapeHtml(candidate.id)}" ${candidate.status === "qualified" || state.election.status !== "not_started" ? "disabled" : ""}>Qualify</button><button class="btn outline small" data-candidate-status="disqualified" data-candidate-id="${escapeHtml(candidate.id)}" ${candidate.status === "disqualified" || state.election.status !== "not_started" ? "disabled" : ""}>Disqualify</button><button class="btn outline small" data-edit-candidate="${escapeHtml(candidate.id)}" ${state.election.status !== "not_started" ? "disabled" : ""}>Edit</button><button class="btn danger small" data-delete-candidate="${escapeHtml(candidate.id)}" ${state.election.status !== "not_started" ? "disabled" : ""}>Remove</button></div></article>`).join("") : `<div class="empty">No candidates have been registered.</div>`;
 }
 
+function renderChatMessages(target, messages, currentRole) {
+  target.innerHTML = messages.length ? messages.map(item => {
+    const ownMessage = item.sender_role === currentRole;
+    const author = ownMessage ? "You" : currentRole === "admin" ? "Student" : "Election administrator";
+    return `<article class="chat-message ${ownMessage ? "outgoing" : ""}"><p>${escapeHtml(item.message)}</p><time>${author} · ${escapeHtml(new Date(item.created_at).toLocaleString())}</time></article>`;
+  }).join("") : `<div class="empty">No messages yet. Send a message to start the conversation.</div>`;
+  target.scrollTop = target.scrollHeight;
+}
+
+async function loadStudentSupportMessages() {
+  const messages = await api("/api/student/support/messages");
+  renderChatMessages($("#studentChatMessages"), messages, "student");
+}
+
+async function loadAdminConversation(studentId) {
+  const conversation = state.conversations.find(item => item.studentId === studentId);
+  if (!conversation) throw new Error("Student conversation not found.");
+  state.activeConversationId = studentId;
+  $("#adminChatTitle").textContent = `Conversation with ${conversation.matric}`;
+  $("#chatStudentId").value = studentId;
+  $("#adminChatForm").classList.remove("hidden");
+  const messages = await api(`/api/admin/support/conversations/${encodeURIComponent(studentId)}/messages`);
+  renderChatMessages($("#adminChatMessages"), messages, "admin");
+  $("#adminConversationList").querySelectorAll("[data-conversation-id]").forEach(button => {
+    button.classList.toggle("active", button.dataset.conversationId === studentId);
+  });
+}
+
+async function loadAdminConversations() {
+  state.conversations = await api("/api/admin/support/conversations");
+  $("#adminConversationList").innerHTML = state.conversations.length
+    ? state.conversations.map(item => `<button class="chat-conversation" type="button" data-conversation-id="${escapeHtml(item.studentId)}"><strong>${escapeHtml(item.matric)}</strong><span>${escapeHtml(item.lastMessage)}</span></button>`).join("")
+    : `<div class="empty">No student conversations yet.</div>`;
+  const active = state.conversations.find(item => item.studentId === state.activeConversationId) || state.conversations[0];
+  if (active) {
+    await loadAdminConversation(active.studentId);
+  } else {
+    state.activeConversationId = null;
+    $("#adminChatTitle").textContent = "Select a student conversation";
+    $("#adminChatForm").classList.add("hidden");
+    $("#adminChatMessages").innerHTML = `<div class="empty">Student messages will appear here.</div>`;
+  }
+}
+
 function renderResults() {
   const ended = state.election?.status === "ended";
   $("#resultsLock").textContent = ended ? `Final results · ${state.results?.totalVoters || 0} voters · ${state.results?.unusedRegistrations || 0} unused registrations` : "Results remain hidden until the administrator ends the election.";
@@ -176,7 +256,7 @@ async function loadAdmin() {
   state.positions = bootstrap.positions;
   state.candidates = bootstrap.candidates;
   state.results = bootstrap.results;
-  await Promise.all([refreshOverview(), loadAdminPositions(), loadAdminStudents(), loadAdminCandidates()]);
+  await Promise.all([refreshOverview(), loadAdminPositions(), loadAdminStudents(), loadAdminCandidates(), loadAdminConversations()]);
   renderResults();
 }
 
@@ -191,7 +271,11 @@ async function refresh() {
   renderPublic();
   renderResults();
   if (!state.user) return showView("publicView");
-  if (state.user.role === "student") return renderBallot();
+  if (state.user.role === "student") {
+    renderBallot();
+    await loadStudentSupportMessages();
+    return;
+  }
   showView("adminView");
   await loadAdmin();
 }
@@ -242,6 +326,41 @@ $("#logoutBtn").addEventListener("click", async () => {
   }
 });
 
+onSubmit("#studentChatForm", async event => {
+  await api("/api/student/support/messages", {
+    method: "POST",
+    body: json({ message: $("#studentChatMessage").value })
+  });
+  event.target.reset();
+  await loadStudentSupportMessages();
+  message("Message sent to the election administrator.", "success");
+});
+
+$("#refreshStudentChat").addEventListener("click", () => {
+  loadStudentSupportMessages().catch(error => message(error.message));
+});
+
+$("#adminConversationList").addEventListener("click", event => {
+  const button = event.target.closest("[data-conversation-id]");
+  if (button) loadAdminConversation(button.dataset.conversationId).catch(error => message(error.message));
+});
+
+$("#refreshAdminChat").addEventListener("click", () => {
+  loadAdminConversations().catch(error => message(error.message));
+});
+
+onSubmit("#adminChatForm", async event => {
+  const studentId = $("#chatStudentId").value;
+  await api(`/api/admin/support/conversations/${encodeURIComponent(studentId)}/messages`, {
+    method: "POST",
+    body: json({ message: $("#adminChatMessage").value })
+  });
+  event.target.reset();
+  state.activeConversationId = studentId;
+  await loadAdminConversations();
+  message("Reply sent to the student.", "success");
+});
+
 $("#ballotForm").addEventListener("submit", async event => {
   event.preventDefault();
   const choices = state.positions.map(position => {
@@ -278,6 +397,12 @@ $$("[data-section]").forEach(button => button.addEventListener("click", async ()
       state.election = current.election;
       state.results = current.results;
       renderResults();
+    } catch (error) {
+      message(error.message);
+    }
+  } else if (button.dataset.section === "support") {
+    try {
+      await loadAdminConversations();
     } catch (error) {
       message(error.message);
     }
@@ -414,6 +539,19 @@ onSubmit("#durationForm", async event => {
   message("Election duration saved.", "success");
 });
 
+onSubmit("#scheduleForm", async event => {
+  const localValue = $("#scheduledStart").value;
+  const startsAt = localValue ? new Date(localValue).toISOString() : null;
+  await api("/api/admin/election/schedule", { method: "PATCH", body: json({ startsAt }) });
+  await refresh();
+  message(startsAt ? "Planned start time published." : "Planned start time cleared.", "success");
+});
+
+$("#clearSchedule").addEventListener("click", () => {
+  $("#scheduledStart").value = "";
+  $("#scheduleForm").requestSubmit();
+});
+
 onSubmit("#passwordForm", async event => {
   const currentPassword = $("#currentPassword").value;
   const newPassword = $("#newPassword").value;
@@ -459,6 +597,7 @@ onSubmit("#resetForm", async event => {
 
 $("#printResults").addEventListener("click", () => window.print());
 window.setInterval(() => {
+  renderElectionTiming();
   if (state.user?.role === "admin" && state.overview?.status === "ongoing") {
     const remaining = Math.max(0, new Date(state.overview.endsAt).getTime() - Date.now());
     $("#countdown").textContent = remaining ? `Time remaining: ${formatTime(remaining)}` : "Election time limit reached; refreshing status…";
@@ -472,6 +611,10 @@ window.setInterval(() => {
         if (overview.electionId !== previousId || overview.status !== previousStatus) refresh();
       }).catch(error => message(error.message));
     }
+    if (state.activeConversationId && Date.now() - lastSupportRefresh >= 10000) {
+      lastSupportRefresh = Date.now();
+      loadAdminConversations().catch(error => message(error.message));
+    }
   } else if (state.user?.role === "admin") {
     if (Date.now() - lastAdminRefresh >= 10000) {
       lastAdminRefresh = Date.now();
@@ -481,6 +624,10 @@ window.setInterval(() => {
         if (overview.electionId !== previousId || overview.status !== previousStatus) refresh();
       }).catch(error => message(error.message));
     }
+    if (state.activeConversationId && Date.now() - lastSupportRefresh >= 10000) {
+      lastSupportRefresh = Date.now();
+      loadAdminConversations().catch(error => message(error.message));
+    }
   } else if (Date.now() - lastPortalRefresh >= 15000) {
     lastPortalRefresh = Date.now();
     refresh().catch(error => message(error.message));
@@ -489,6 +636,7 @@ window.setInterval(() => {
 
 let lastPortalRefresh = Date.now();
 let lastAdminRefresh = Date.now();
+let lastSupportRefresh = Date.now();
 refresh().catch(error => {
   message(`Portal setup required: ${error.message}. Configure the database and administrator, then start the server.`);
 });

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { defaultPositions } from "../lib/defaults.js";
-import { hashMatric, HttpError, normalizeMatric, validateBallot, validateNewPassword } from "../lib/validation.js";
+import { hashMatric, HttpError, normalizeMatric, validateBallot, validateNewPassword, validateSupportMessage } from "../lib/validation.js";
 
 test("provides all requested default election positions in order", () => {
   assert.deepEqual(defaultPositions, [
@@ -45,6 +45,13 @@ test("requires a sufficiently long administrator password", () => {
   assert.equal(validateNewPassword(password), password);
   for (const value of ["x".repeat(13), "x".repeat(201), null]) {
     assert.throws(() => validateNewPassword(value), HttpError);
+  }
+});
+
+test("validates and trims student support messages", () => {
+  assert.equal(validateSupportMessage("  Please help me sign in.  "), "Please help me sign in.");
+  for (const value of ["", "   ", "x".repeat(2001), null]) {
+    assert.throws(() => validateSupportMessage(value), HttpError);
   }
 });
 
