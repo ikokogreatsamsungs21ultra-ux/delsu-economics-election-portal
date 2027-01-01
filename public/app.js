@@ -69,18 +69,41 @@ function renderBallot() {
 }
 
 function renderStats(target, overview) {
-  target.innerHTML = [
-    ["Eligible students", overview.eligible],
-    ["Voted", overview.voted],
-    ["Yet to vote", overview.remaining],
-    ["Election status", statusName(overview.status)]
-  ].map(([label, value]) => `<div class="stat"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
+  const summary = target.id === "stats"
+    ? [
+        ["Registered Students", overview.eligible, "♟"],
+        ["Votes Cast", overview.voted, "▣"],
+        ["Positions", state.positions.length, "🏆"],
+        ["Election Status", overview.status === "ended" ? "Closed" : statusName(overview.status), "◷"]
+      ]
+    : [
+        ["Eligible students", overview.eligible, "♟"],
+        ["Voted", overview.voted, "▣"],
+        ["Yet to vote", overview.remaining, "◷"],
+        ["Election status", statusName(overview.status), "✓"]
+      ];
+  target.innerHTML = summary.map(([label, value, icon]) => `<div class="stat stat-item"><span class="stat-icon" aria-hidden="true">${icon}</span><div class="stat-value"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div></div>`).join("");
 }
 
 function renderAdminOverview() {
   if (!state.overview) return;
+  const status = statusName(state.overview.status);
+  const turnout = state.overview.eligible
+    ? Math.round(state.overview.voted / state.overview.eligible * 100)
+    : 0;
   renderStats($("#stats"), state.overview);
   renderStats($("#monitorStats"), state.overview);
+  $("#adminDate").textContent = new Intl.DateTimeFormat(undefined, {
+    weekday: "long", year: "numeric", month: "long", day: "numeric",
+    hour: "2-digit", minute: "2-digit"
+  }).format(new Date());
+  $("#welcomeStatus").textContent = status;
+  $("#turnoutPercent").textContent = `${turnout}%`;
+  $("#voteRing").style.background = `conic-gradient(var(--blue) ${turnout * 3.6}deg,#e8edf5 ${turnout * 3.6}deg)`;
+  $("#voteRing").setAttribute("aria-label", `${turnout} percent turnout`);
+  $("#overviewVotes").textContent = state.overview.voted;
+  $("#overviewRemaining").textContent = state.overview.remaining;
+  $("#overviewStatus").textContent = status;
   $("#adminStatus").textContent = statusName(state.overview.status);
   $("#adminStatus").className = `badge ${state.overview.status}`;
   $("#startElection").disabled = state.overview.status !== "not_started";
@@ -234,7 +257,7 @@ $("#ballotForm").addEventListener("submit", async event => {
   if (!window.confirm(`Review your selections:\n\n${review}\n\nSubmit this ballot? It cannot be changed.`)) return;
   try {
     const receipt = await api("/api/ballots", { method: "POST", body: json({ choices }) });
-    message(`Ballot recorded. Private confirmation: ${receipt.receipt}`, "success");
+    message(`Your vote has been counted. Private confirmation: ${receipt.receipt}`, "success");
     await refresh();
   } catch (error) {
     message(error.message);
@@ -389,6 +412,19 @@ onSubmit("#durationForm", async event => {
   await api("/api/admin/election/duration", { method: "PATCH", body: json({ minutes: Number($("#duration").value) }) });
   await refresh();
   message("Election duration saved.", "success");
+});
+
+onSubmit("#passwordForm", async event => {
+  const currentPassword = $("#currentPassword").value;
+  const newPassword = $("#newPassword").value;
+  if (newPassword !== $("#confirmPassword").value) throw new Error("The new passwords do not match.");
+  if (newPassword.length < 14) throw new Error("Use a new password with at least 14 characters.");
+  await api("/api/admin/password", {
+    method: "POST",
+    body: json({ currentPassword, newPassword })
+  });
+  event.target.reset();
+  message("Administrator password changed.", "success");
 });
 
 $("#startElection").addEventListener("click", async () => {

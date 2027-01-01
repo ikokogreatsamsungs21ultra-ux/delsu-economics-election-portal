@@ -1,41 +1,85 @@
-# DELSU Economics Election Information Portal
+# DELSU Economics Department Election Portal
 
-The public website is a static, backend-free GitHub Pages site. It publishes candidate qualification announcements, electoral positions, and election updates. It does **not** accept votes, verify student identities, or provide a secure voting system.
+This repository includes the Node.js/Express and PostgreSQL application for the Department of Economics election. The application serves its own public, student, and administrator screens from one origin. GitHub Pages cannot run this backend; the functional portal must be deployed as a Node web service with a PostgreSQL database.
 
-## Live website
+## Portal features
 
-<https://ikokogreatsamsungs21ultra-ux.github.io/delsu-economics-election-portal/>
+- Administrators sign in with a password, register eligible matriculation numbers, manage electoral positions, and add candidates with names, photographs, and manifestos.
+- Administrators can qualify or disqualify candidates, change positions before voting starts, manage election timing, monitor turnout, export results, and change their password.
+- The 19 requested positions are added when the database is initialized; existing elections are also updated with any missing defaults.
+- Students enter only their matriculation number. The server checks it against the administrator-managed roster and limits each registered number to one ballot per election.
+- Each ballot requires one selection per position. After submission, the portal confirms that the vote was counted; aggregate results are withheld until the election ends.
+- Ballot choices are stored separately from voter participation. Administrators cannot see an individual's selections through the app.
+- Reset starts a new election and preserves the previous election, ballots, participation, and audit history.
 
-GitHub Actions deploys the contents of `site/` to GitHub Pages whenever changes to that directory or the deployment workflow are pushed to `main`.
+**Matriculation-only login does not prove who is entering the number.** Anyone who knows a registered student's matriculation number may be able to vote as them. Use this login method only if the department accepts that impersonation risk; it is not suitable for a high-assurance official election.
 
-The **Admin dashboard** link opens a mobile-friendly dashboard preview modeled on the requested design. Its student/vote counts and election status can be changed for preview and are stored only in that browser. **Reset data** restores those preview values to zero and “Not started”; it does not alter published candidate information or server data.
+## Run locally
 
-## Updating candidate announcements
-
-Edit `site/election.json` and push the change to `main`. Candidate records use this shape:
-
-```json
-{
-  "name": "Candidate full name",
-  "position": "President",
-  "status": "qualified",
-  "photo": "./assets/candidates/candidate-name.jpg",
-  "manifesto": "Optional public manifesto."
-}
-```
-
-Use `qualified` or `disqualified` for `status`. Candidate photos, when available, belong in `site/assets/candidates/`; omit `photo` when no photo is ready. Set the election `status`, `announcement`, and `updated` fields in the same JSON file. Only publish information approved for public release; never add matriculation numbers, passwords, private records, or individual votes.
-
-The portal starts with the requested 19 positions and no candidate records. Names and photographs must be supplied and approved by the department before they can be published.
-
-## Preview locally
+Requirements: Node.js 20+ and PostgreSQL 14+.
 
 ```sh
-python3 -m http.server 8000 --directory site
+npm ci
+cp .env.example .env
 ```
 
-Open <http://localhost:8000>. This small static file server is only for preview; the deployed website runs on GitHub Pages and needs no application server or database.
+Set `DATABASE_URL`, `SESSION_SECRET`, `MATRIC_HMAC_SECRET`, and `MATRIC_ENCRYPTION_KEY` in `.env`. Generate three independent secrets:
 
-## Important limitation
+```sh
+openssl rand -base64 48
+openssl rand -hex 32
+openssl rand -hex 32
+```
 
-Because this site has no backend, the dashboard preview is not authenticated and its data is not shared between browsers. It cannot securely authenticate administrators or students, verify eligibility, stop repeat voting across devices, keep ballots private, or calculate trusted election results. Do not use it to conduct an official election or collect votes. The repository also contains older optional Express/PostgreSQL backend source, but GitHub Pages deploys only `site/` and does not run that backend.
+Use the outputs in the matching environment variables. The encryption key must be 64 hex characters. Keep all secrets out of source control.
+
+Create the database and start the app once to initialize its schema and default positions:
+
+```sh
+createdb delsu_election
+npm start
+```
+
+Stop the app, create the first administrator in a private interactive terminal, and restart:
+
+```sh
+npm run create-admin -- election-admin
+npm start
+```
+
+The administrator password is not echoed and must be at least 14 characters. Open <http://localhost:3000>.
+
+## Deploy the functional portal
+
+Deploy this repository as a Node web service on a host such as Render, with a managed PostgreSQL database:
+
+1. Create the PostgreSQL database and keep its connection URL private.
+2. Create a Node web service for this repository with build command `npm ci`, start command `npm start`, and health check `/healthz`.
+3. Configure `DATABASE_URL`, `NODE_ENV=production`, `SESSION_SECRET`, `MATRIC_HMAC_SECRET`, and `MATRIC_ENCRYPTION_KEY` as private service variables. Use independent secrets and the provider's TLS database URL.
+4. Deploy to initialize the database. In the service's private shell, run `npm run create-admin -- election-admin` interactively.
+5. Use the Node service's HTTPS URL as the public voting portal. GitHub Pages hosts only the separate static candidate-information site; it cannot process logins or votes.
+
+The app stores candidate photographs in PostgreSQL, uses encrypted matriculation records, hashed administrator passwords, secure sessions, and server-side duplicate-vote checks. Back up the database and encryption key securely.
+
+## Election workflow
+
+1. Sign in as administrator and add the approved voter roster under **Manage students**.
+2. Review or edit **Manage positions**; register each candidate with a name, position, and photo under **Manage candidates**.
+3. Qualify approved candidates. Register students and ensure every position has a qualified candidate before starting.
+4. Set the duration and start the election. Student and candidate registries lock while voting is open.
+5. Students sign in with a registered matriculation number, select one candidate for each position, review, and submit. The portal displays a counted-vote confirmation.
+6. End voting to reveal the final result totals and export reports.
+7. Change the administrator password from **Settings**. To create a new election while archiving the previous one, type `RESET ELECTION` under the reset control.
+
+## Validation
+
+```sh
+npm test
+npm audit
+```
+
+Unit tests cover matriculation normalization, password length validation, and ballot shape. An authenticated end-to-end election still requires a staging PostgreSQL deployment and approved test accounts.
+
+## Current deployment status
+
+The [GitHub Pages URL](https://ikokogreatsamsungs21ultra-ux.github.io/delsu-economics-election-portal/) is a static information page and is **not** the functional voting application. A Node hosting service, database, production secrets, and an administrator account must be configured before students can sign in or cast votes. Do not conduct an official election until the department approves the process and the deployed system has passed staging and independent security review.

@@ -11,7 +11,8 @@ import session from "express-session";
 import helmet from "helmet";
 import multer from "multer";
 import pg from "pg";
-import { hashMatric, HttpError, normalizeMatric, validateBallot } from "./lib/validation.js";
+import { defaultPositions } from "./lib/defaults.js";
+import { hashMatric, HttpError, normalizeMatric, validateBallot, validateNewPassword } from "./lib/validation.js";
 
 const { Pool } = pg;
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -38,20 +39,6 @@ const pool = new Pool({
 });
 const PgSession = connectPgSimple(session);
 const csrfToken = () => randomBytes(32).toString("base64url");
-const defaultPositions = [
-  "President",
-  "Vice President",
-  "Secretary General",
-  "Assistant Secretary General",
-  "Director of Information",
-  "Assistant Director of Information",
-  "Director of Welfare",
-  "Assistant Director of Welfare",
-  "Director of Socials",
-  "Assistant Director of Socials",
-  "Treasurer",
-  "Director of Sports"
-];
 
 function requireText(value, label, maxLength) {
   if (typeof value !== "string") throw new HttpError(400, `${label} is required.`);
@@ -97,12 +84,31 @@ async function initializeDatabase() {
       const created = await client.query("INSERT INTO elections (name) VALUES ($1) RETURNING id", ["DELSU Economics Department Election"]);
       electionId = created.rows[0].id;
     }
-    const positions = await client.query("SELECT count(*)::int AS count FROM positions WHERE election_id = $1", [electionId]);
-    if (positions.rows[0].count === 0) {
+    const positionMigration = await client.query(
+      "SELECT 1 FROM app_migrations WHERE name = 'default-positions-v2'"
+    );
+    if (!positionMigration.rowCount) {
       await client.query(
-        `INSERT INTO positions (election_id, name, sort_order)
-         SELECT $1, name, sort_order::int FROM unnest($2::text[]) WITH ORDINALITY AS defaults(name, sort_order)`,
+        `WITH defaults AS (
+           SELECT name, sort_order::int
+           FROM unnest($2::text[]) WITH ORDINALITY AS defaults(name, sort_order)
+         ),
+         missing AS (
+           SELECT defaults.name,
+             (SELECT coalesce(max(sort_order), 0) FROM positions WHERE election_id = $1)
+               + row_number() OVER (ORDER BY defaults.sort_order)::int AS sort_order
+           FROM defaults
+           WHERE NOT EXISTS (
+             SELECT 1 FROM positions
+             WHERE positions.election_id = $1 AND positions.name = defaults.name
+           )
+         )
+         INSERT INTO positions (election_id, name, sort_order)
+         SELECT $1, name, sort_order FROM missing`,
         [electionId, defaultPositions]
+      );
+      await client.query(
+        "INSERT INTO app_migrations (name) VALUES ('default-positions-v2')"
       );
     }
     await client.query("COMMIT");
@@ -343,6 +349,44 @@ app.post("/api/auth/admin", loginLimiter, async (req, res) => {
   req.session.username = admin.username;
   await audit(admin.id, "administrator.signed_in");
   res.json({ csrfToken: req.session.csrfToken, user: { role: "admin", username: admin.username } });
+});
+
+app.post("/api/admin/password", requireAdmin, loginLimiter, async (req, res) => {
+  const currentPassword = req.body?.currentPassword;
+  if (typeof currentPassword !== "string" || !currentPassword.length || currentPassword.length > 200) {
+    throw new HttpError(400, "Enter your current password.");
+  }
+  const newPassword = validateNewPassword(req.body?.newPassword);
+  if (currentPassword === newPassword) throw new HttpError(400, "Choose a new password different from your current password.");
+
+  const client = await pool.connect();
+  let transactionOpen = false;
+  try {
+    await client.query("BEGIN");
+    transactionOpen = true;
+    const admin = await client.query(
+      "SELECT password_hash FROM administrators WHERE id = $1 AND disabled_at IS NULL FOR UPDATE",
+      [req.session.adminId]
+    );
+    if (!admin.rows[0] || !(await bcrypt.compare(currentPassword, admin.rows[0].password_hash))) {
+      throw new HttpError(401, "Current administrator password is incorrect.");
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await client.query(
+      "UPDATE administrators SET password_hash = $2 WHERE id = $1",
+      [req.session.adminId, passwordHash]
+    );
+    await audit(req.session.adminId, "administrator.password_changed", {}, client);
+    await client.query("COMMIT");
+    transactionOpen = false;
+    res.json({ ok: true });
+  } catch (error) {
+    if (transactionOpen) await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 });
 
 app.post("/api/auth/logout", async (req, res) => {
