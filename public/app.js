@@ -326,6 +326,20 @@ $("#logoutBtn").addEventListener("click", async () => {
   }
 });
 
+$("#supportChatShortcut").addEventListener("click", () => {
+  if (state.user?.role === "student") {
+    $("#studentSupport").scrollIntoView({ behavior: "smooth", block: "center" });
+    $("#studentChatMessage").focus({ preventScroll: true });
+  } else if (state.user?.role === "admin") {
+    $('[data-section="support"]').click();
+    $("#panel-support").scrollIntoView({ behavior: "smooth", block: "center" });
+  } else {
+    message("Sign in with a registered matriculation number to chat with the administrator.", "info");
+    $("#studentLogin").scrollIntoView({ behavior: "smooth", block: "center" });
+    $("#studentMatric").focus({ preventScroll: true });
+  }
+});
+
 onSubmit("#studentChatForm", async event => {
   await api("/api/student/support/messages", {
     method: "POST",
