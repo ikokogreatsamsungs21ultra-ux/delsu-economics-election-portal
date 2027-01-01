@@ -197,9 +197,18 @@ function requireAdmin(req, _res, next) {
   next();
 }
 
-function requireStudent(req, _res, next) {
+async function requireStudent(req, _res, next) {
   if (req.session.role !== "student" || !req.session.studentId) return next(new HttpError(401, "Student sign-in required."));
-  next();
+  try {
+    const student = await pool.query(
+      "SELECT 1 FROM students WHERE id = $1 AND disabled_at IS NULL",
+      [req.session.studentId]
+    );
+    if (!student.rowCount) return next(new HttpError(401, "Student registration is disabled. Contact the election administrator."));
+    next();
+  } catch (error) {
+    next(error);
+  }
 }
 
 app.set("trust proxy", production ? 1 : false);
@@ -292,12 +301,22 @@ app.get("/api/bootstrap", async (req, res) => {
   if (req.session.role === "admin") {
     user = { role: "admin", username: req.session.username };
   } else if (req.session.role === "student") {
-    const participation = await pool.query(
-      "SELECT 1 FROM voter_participation WHERE election_id = $1 AND student_id = $2",
-      [election.id, req.session.studentId]
+    const student = await pool.query(
+      "SELECT 1 FROM students WHERE id = $1 AND disabled_at IS NULL",
+      [req.session.studentId]
     );
-    req.session.hasVoted = Boolean(participation.rows[0]);
-    user = { role: "student", hasVoted: req.session.hasVoted };
+    if (!student.rowCount) {
+      req.session.role = null;
+      req.session.studentId = null;
+      req.session.hasVoted = false;
+    } else {
+      const participation = await pool.query(
+        "SELECT 1 FROM voter_participation WHERE election_id = $1 AND student_id = $2",
+        [election.id, req.session.studentId]
+      );
+      req.session.hasVoted = Boolean(participation.rows[0]);
+      user = { role: "student", hasVoted: req.session.hasVoted };
+    }
   }
   res.json({
     csrfToken: req.session.csrfToken,
@@ -785,21 +804,20 @@ app.post("/api/admin/election/reset", requireAdmin, async (req, res) => {
        SELECT $1, name, sort_order FROM positions WHERE election_id = $2`,
       [next.rows[0].id, election.id]
     );
-    await client.query(
-      `INSERT INTO candidates (election_id, position_id, full_name, manifesto, photo, photo_mime, status)
-       SELECT $1, new_position.id, candidate.full_name, candidate.manifesto, candidate.photo, candidate.photo_mime, candidate.status
-       FROM candidates candidate
-       JOIN positions old_position ON old_position.id = candidate.position_id
-       JOIN positions new_position ON new_position.election_id = $1 AND new_position.name = old_position.name
-       WHERE candidate.election_id = $2`,
-      [next.rows[0].id, election.id]
+    const disabledStudents = await client.query(
+      "UPDATE students SET disabled_at = now() WHERE disabled_at IS NULL"
     );
     await audit(req.session.adminId, "election.reset", {
       archivedElectionId: election.id,
-      newElectionId: next.rows[0].id
+      newElectionId: next.rows[0].id,
+      disabledStudents: disabledStudents.rowCount
     }, client);
     await client.query("COMMIT");
-    res.json({ status: "not_started", electionId: next.rows[0].id });
+    res.json({
+      status: "not_started",
+      electionId: next.rows[0].id,
+      disabledStudents: disabledStudents.rowCount
+    });
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

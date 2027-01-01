@@ -12,7 +12,7 @@ This repository includes the Node.js/Express and PostgreSQL application for the 
 - Students enter only their matriculation number. The server checks it against the administrator-managed roster and limits each registered number to one ballot per election.
 - Each ballot requires one selection per position. After submission, the portal confirms that the vote was counted; aggregate results are withheld until the election ends.
 - Ballot choices are stored separately from voter participation. Administrators cannot see an individual's selections through the app.
-- Reset starts a new election and preserves the previous election, ballots, participation, and audit history.
+- Reset starts a fresh election, archives the previous ballots, participation, and audit history, keeps positions and administrator accounts, and disables the old student roster. Register new students and candidates for the fresh election; archived student records are retained and can be re-enabled individually.
 
 **Matriculation-only login does not prove who is entering the number.** Anyone who knows a registered student's matriculation number may be able to vote as them. Use this login method only if the department accepts that impersonation risk; it is not suitable for a high-assurance official election.
 
@@ -71,7 +71,7 @@ The app stores candidate photographs in PostgreSQL, uses encrypted matriculation
 4. Set the duration and start the election. Student and candidate registries lock while voting is open.
 5. Students sign in with a registered matriculation number, select one candidate for each position, review, and submit. The portal displays a counted-vote confirmation.
 6. End voting to reveal the final result totals and export reports.
-7. Change the administrator password from **Settings**. To create a new election while archiving the previous one, type `RESET ELECTION` under the reset control.
+7. Change the administrator password from **Settings**. To archive the current election and start fresh with no candidates or active student registrations, type `RESET ELECTION` under the reset control, then register the new roster and candidates. Positions and administrator accounts are retained.
 
 ## Validation
 

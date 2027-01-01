@@ -600,11 +600,11 @@ $("#endElection").addEventListener("click", async () => {
 });
 
 onSubmit("#resetForm", async event => {
-  if (!window.confirm("Create a new election? The previous election and all its ballots and participation records will be retained as an archive.")) return;
-  await api("/api/admin/election/reset", { method: "POST", body: json({ confirmation: $("#resetConfirmation").value }) });
+  if (!window.confirm("Create a fresh election? Previous election records will be archived. All registered students will be disabled, and candidates will need to be registered again. Positions and administrator accounts will be kept.")) return;
+  const result = await api("/api/admin/election/reset", { method: "POST", body: json({ confirmation: $("#resetConfirmation").value }) });
   event.target.reset();
   await refresh();
-  message("New election created. Previous election records and administrator accounts were preserved.", "success");
+  message(`Fresh election created. ${result.disabledStudents} previous student registration${result.disabledStudents === 1 ? " was" : "s were"} disabled; register the new roster and candidates. Positions, administrator accounts, and archived election records were preserved.`, "success");
 });
 
 $("#printResults").addEventListener("click", () => window.print());
